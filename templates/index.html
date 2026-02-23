@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Listening Machines Whisper</title>
+    <style>
+        body {
+            font-family: "Times New Roman", Times, serif;
+            max-width: 600px;
+            margin: 50px auto;
+            padding: 20px;
+            text-align: center;
+        }
+        .exchange {
+            padding: 15px;
+            margin: 15px 0;
+            text-align: left;
+        }
+        .exchange img {
+            max-width: 100%;
+            margin-top: 10px;
+        }
+        .you {
+            font-weight: bold;
+        }
+        #history {
+            margin-top: 30px;
+        }
+    </style>
+</head>
+<body>
+    <div id="history"></div>
+
+    <script>
+        let mediaRecorder;
+        let audioChunks = [];
+        let audioContext;
+        let analyser;
+        let isRecording = false;
+        let silenceTimer = null;
+        let stream;
+        
+        const history = document.getElementById('history');
+        
+        const SILENCE_THRESHOLD = 0.01;
+        const SILENCE_DURATION = 1500;
+        
+        async function init() {
+            try {
+                stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                audioContext = new AudioContext();
+                analyser = audioContext.createAnalyser();
+                const source = audioContext.createMediaStreamSource(stream);
+                source.connect(analyser);
+                analyser.fftSize = 512;
+                
+                detectVoice();
+            } catch (err) {
+                console.error('Microphone access denied');
+            }
+        }
+        
+        function getVolume() {
+            const dataArray = new Uint8Array(analyser.frequencyBinCount);
+            analyser.getByteFrequencyData(dataArray);
+            let sum = 0;
+            for (let i = 0; i < dataArray.length; i++) {
+                sum += dataArray[i];
+            }
+            return sum / (dataArray.length * 255);
+        }
+        
+        function detectVoice() {
+            const volume = getVolume();
+            
+            if (volume > SILENCE_THRESHOLD && !isRecording) {
+                startRecording();
+            } else if (volume > SILENCE_THRESHOLD && isRecording) {
+                // Reset silence timer if speaking
+                if (silenceTimer) {
+                    clearTimeout(silenceTimer);
+                    silenceTimer = null;
+                }
+            } else if (volume <= SILENCE_THRESHOLD && isRecording && !silenceTimer) {
+                // Start silence timer
+                silenceTimer = setTimeout(() => {
+                    stopRecording();
+                }, SILENCE_DURATION);
+            }
+            
+            requestAnimationFrame(detectVoice);
+        }
+        
+        function startRecording() {
+            isRecording = true;
+            audioChunks = [];
+            
+            mediaRecorder = new MediaRecorder(stream);
+            mediaRecorder.ondataavailable = (e) => {
+                audioChunks.push(e.data);
+            };
+            mediaRecorder.onstop = sendAudio;
+            
+            mediaRecorder.start();
+        }
+        
+        function stopRecording() {
+            if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+                isRecording = false;
+                silenceTimer = null;
+                mediaRecorder.stop();
+            }
+        }
+        
+        async function sendAudio() {
+            const audioBlob = new Blob(audioChunks, { type: 'audio/webm' });
+            
+            // Skip if too short
+            if (audioBlob.size < 1000) {
+                return;
+            }
+            
+            const formData = new FormData();
+            formData.append('audio', audioBlob, 'audio.webm');
+            
+            try {
+                const response = await fetch('/transcribe', {
+                    method: 'POST',
+                    body: formData
+                });
+                
+                const data = await response.json();
+                
+                if (!data.error && data.text) {
+                    const exchange = document.createElement('div');
+                    exchange.className = 'exchange';
+                    
+                    let html = `<p class="you">You: "${data.text}"</p>`;
+                    
+                    if (data.meme_url) {
+                        html += `<img src="${data.meme_url}" alt="meme response">`;
+                    } else {
+                        html += `<p><em>No meme found</em></p>`;
+                    }
+                    
+                    exchange.innerHTML = html;
+                    history.insertBefore(exchange, history.firstChild);
+                }
+            } catch (err) {
+                console.error(err);
+            }
+        }
+        
+        init();
+    </script>
+</body>
+</html>
